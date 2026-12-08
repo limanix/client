@@ -22,6 +22,7 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/limatype"
 	"github.com/lima-vm/lima/v2/pkg/limatype/dirnames"
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
+	"github.com/limanix/client/internal/terminal"
 )
 
 func TestSSHHelper(t *testing.T) {
@@ -323,7 +324,7 @@ func TestSSHShellPreservesExitAndSignals(t *testing.T) {
 		code int
 	}{{"failure", 17}, {"signal", 128 + int(syscall.SIGTERM)}} {
 		client := helperSSHClient(t, test.mode)
-		code, err := client.Shell(context.Background(), "limanix-test", []string{"command"})
+		code, err := client.Shell(context.Background(), "limanix-test", []string{"command"}, terminal.Colors{})
 		if err != nil || code != test.code {
 			t.Fatalf("%s: code=%d error=%v", test.mode, code, err)
 		}

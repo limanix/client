@@ -5,16 +5,17 @@ import (
 	"os"
 
 	"github.com/limanix/client/internal/domain"
+	"github.com/limanix/client/internal/terminal"
 )
 
 // Shell enters the regular user's home and preserves the command's exit status.
-func (guest *Guest) Shell(ctx context.Context, name string, user domain.Username, command []string) (int, error) {
-	return guest.client.Shell(ctx, name, userCommand(user, os.Getenv("COLORTERM"), command))
+func (guest *Guest) Shell(ctx context.Context, name string, user domain.Username, command []string, colors terminal.Colors) (int, error) {
+	return guest.client.Shell(ctx, name, userCommand(user, os.Getenv("COLORTERM"), command), colors)
 }
 
 // ShellWithAgent connects directly as the development user so that user owns the forwarded socket.
-func (guest *Guest) ShellWithAgent(ctx context.Context, name string, user domain.Username, command []string) (int, error) {
-	return guest.client.ShellWithAgent(ctx, name, string(user), command)
+func (guest *Guest) ShellWithAgent(ctx context.Context, name string, user domain.Username, command []string, colors terminal.Colors) (int, error) {
+	return guest.client.ShellWithAgent(ctx, name, string(user), command, colors)
 }
 
 func userCommand(user domain.Username, colorterm string, command []string) []string {

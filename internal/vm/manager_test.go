@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,8 @@ import (
 	"github.com/limanix/client/internal/modules"
 	"github.com/limanix/client/internal/nixos"
 	"github.com/limanix/client/internal/state"
+	"github.com/limanix/client/internal/terminal"
+	"github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -45,6 +48,7 @@ type fakeBackend struct {
 	calls             []backendCall
 	failOn            string
 	shellExit         int
+	shellColors       terminal.Colors
 	onValidate        func()
 	onBuild           func()
 	rejectStoppedStop bool
@@ -266,17 +270,19 @@ func (f *fakeBackend) Stream(_ context.Context, name string, args []string, outp
 	return err
 }
 
-func (f *fakeBackend) Shell(_ context.Context, name string, args []string) (int, error) {
+func (f *fakeBackend) Shell(_ context.Context, name string, args []string, colors terminal.Colors) (int, error) {
 	if err := f.called("shell", name, false, args); err != nil {
 		return 1, err
 	}
+	f.shellColors = colors
 	return f.shellExit, nil
 }
 
-func (f *fakeBackend) ShellWithAgent(_ context.Context, name, user string, args []string) (int, error) {
+func (f *fakeBackend) ShellWithAgent(_ context.Context, name, user string, args []string, colors terminal.Colors) (int, error) {
 	if err := f.called("shell_with_agent", name, false, append([]string{user}, args...)); err != nil {
 		return 1, err
 	}
+	f.shellColors = colors
 	return f.shellExit, nil
 }
 
@@ -1213,6 +1219,68 @@ func TestShellPreservesArgumentsAndChildExitStatus(t *testing.T) {
 	}
 	if _, err := f.manager.Shell(context.Background(), instance.Identity.Name, nil); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Fatalf("entered a stopped VM: %v", err)
+	}
+}
+
+func TestShellUsesTheGenerationThemeOnlyForDirectLogin(t *testing.T) {
+	f := fixture(t)
+	ctx := t.Context()
+	cfg := f.configuration("sandbox")
+	cfg.Theme.Name = "solarized-light"
+	instance, err := f.manager.Create(ctx, f.writeConfig(t, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generation, err := f.store.GenerationDir(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paletteFile := filepath.Join(generation, "flake", "modules", "lmx", "_shared", "terminal-palettes.toml")
+	if err = os.Remove(paletteFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	check := func(shell func(context.Context, domain.VMName, []string) (int, error), command []string, want terminal.Colors) {
+		t.Helper()
+		if code, err := shell(ctx, instance.Identity.Name, command); err != nil || code != 0 {
+			t.Fatalf("unexpected shell result: %d %v", code, err)
+		}
+		if f.backend.shellColors != want {
+			t.Fatalf("expected generation colors %+v, got %+v", want, f.backend.shellColors)
+		}
+	}
+	legacy := terminal.Colors{Foreground: "#586e75", Background: "#fdf6e3"}
+	check(f.manager.Shell, nil, legacy)
+
+	want := legacy
+	want.Palette = [terminal.PaletteSize]string{
+		"#000000", "#010101", "#020202", "#030303",
+		"#040404", "#050505", "#060606", "#070707",
+		"#080808", "#090909", "#0a0a0a", "#0b0b0b",
+		"#0c0c0c", "#0d0d0d", "#0e0e0e", "#0f0f0f",
+	}
+	row, err := json.Marshal(want.Palette)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(paletteFile, fmt.Appendf(nil, "solarized-light = %s\n", row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(f.manager.Shell, nil, want)
+	check(f.manager.ShellWithAgent, nil, want)
+	check(f.manager.Shell, []string{"limanix-session", "main"}, terminal.Colors{})
+	check(f.manager.ShellWithAgent, []string{"true"}, terminal.Colors{})
+
+	if err = os.WriteFile(paletteFile, []byte("solarized-light = []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var diagnostics bytes.Buffer
+	logger := logrus.StandardLogger()
+	previousOutput := logger.Out
+	logger.SetOutput(&diagnostics)
+	t.Cleanup(func() { logger.SetOutput(previousOutput) })
+	check(f.manager.Shell, nil, terminal.Colors{})
+	if !strings.Contains(diagnostics.String(), "must define 16 indexed colors") {
+		t.Fatalf("missing diagnostic for invalid palette: %s", &diagnostics)
 	}
 }
 

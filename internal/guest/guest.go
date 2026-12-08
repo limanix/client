@@ -5,14 +5,16 @@ import (
 	"io"
 	"log"
 	"os"
+
+	"github.com/limanix/client/internal/terminal"
 )
 
 // Client provides the SSH connections used for guest operations.
 type Client interface {
 	Run(context.Context, string, []string, bool) (string, error)
 	Stream(context.Context, string, []string, io.Writer) error
-	Shell(context.Context, string, []string) (int, error)
-	ShellWithAgent(context.Context, string, string, []string) (int, error)
+	Shell(context.Context, string, []string, terminal.Colors) (int, error)
+	ShellWithAgent(context.Context, string, string, []string, terminal.Colors) (int, error)
 }
 
 // Guest uses a management connection to provision and access the regular guest account.

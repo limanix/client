@@ -19,6 +19,7 @@ import (
 
 	"github.com/limanix/client/internal/domain"
 	"github.com/limanix/client/internal/lima"
+	"github.com/limanix/client/internal/terminal"
 )
 
 const generation = "0123456789ab"
@@ -55,12 +56,12 @@ func (client *fakeClient) Stream(ctx context.Context, _ string, args []string, o
 	return client.stream(ctx, output)
 }
 
-func (client *fakeClient) Shell(_ context.Context, _ string, args []string) (int, error) {
+func (client *fakeClient) Shell(_ context.Context, _ string, args []string, _ terminal.Colors) (int, error) {
 	client.record(strings.Join(args, " "))
 	return client.shellStatus, nil
 }
 
-func (*fakeClient) ShellWithAgent(context.Context, string, string, []string) (int, error) {
+func (*fakeClient) ShellWithAgent(context.Context, string, string, []string, terminal.Colors) (int, error) {
 	return 0, errors.New("unexpected shell with agent")
 }
 
@@ -450,7 +451,7 @@ func TestUserCommandPreservesArgumentsInRealShell(t *testing.T) {
 func TestInteractiveLoginOnceAndStatusPreserved(t *testing.T) {
 	t.Setenv("COLORTERM", "")
 	client := &fakeClient{shellStatus: 7}
-	status, err := New(client).Shell(context.Background(), "sandbox", "dev", nil)
+	status, err := New(client).Shell(context.Background(), "sandbox", "dev", nil, terminal.Colors{})
 	if err != nil || status != 7 {
 		t.Fatalf("shell status changed: %d %v", status, err)
 	}

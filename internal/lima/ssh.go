@@ -7,6 +7,8 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+
+	"github.com/limanix/client/internal/terminal"
 )
 
 // Run executes a management command without a host shell or a build timeout.
@@ -74,17 +76,17 @@ func managementFailure(ctx context.Context, command *exec.Cmd, stderr *tailBuffe
 }
 
 // Shell inherits the controlling terminal and preserves the guest's exit status.
-func (client *Client) Shell(ctx context.Context, name string, args []string) (int, error) {
+func (client *Client) Shell(ctx context.Context, name string, args []string, colors terminal.Colors) (int, error) {
 	command, err := client.session(ctx, name, args, true)
 	if err != nil {
 		return 0, wrapOperation("SSH", err)
 	}
 
-	return client.runShell(ctx, command)
+	return client.runShell(ctx, command, colors)
 }
 
 // ShellWithAgent opens an isolated SSH session as the development user and forwards the current host agent.
-func (client *Client) ShellWithAgent(ctx context.Context, name, user string, args []string) (int, error) {
+func (client *Client) ShellWithAgent(ctx context.Context, name, user string, args []string, colors terminal.Colors) (int, error) {
 	instance, err := client.runningInstance(ctx, name)
 	if err != nil {
 		return 0, wrapOperation("SSH", err)
@@ -98,10 +100,10 @@ func (client *Client) ShellWithAgent(ctx context.Context, name, user string, arg
 		return 0, wrapOperation("SSH", err)
 	}
 
-	return client.runShell(ctx, command)
+	return client.runShell(ctx, command, colors)
 }
 
-func (client *Client) runShell(ctx context.Context, command *exec.Cmd) (status int, failure error) {
+func (client *Client) runShell(ctx context.Context, command *exec.Cmd, colors terminal.Colors) (status int, failure error) {
 	defer func() {
 		failure = wrapOperation("SSH", failure)
 	}()
@@ -110,7 +112,7 @@ func (client *Client) runShell(ctx context.Context, command *exec.Cmd) (status i
 	command.Stdout = client.Stdout
 	command.Stderr = client.Stderr
 
-	err := command.Run()
+	err := terminal.Run(ctx, command, colors)
 
 	switch {
 	case err == nil:
