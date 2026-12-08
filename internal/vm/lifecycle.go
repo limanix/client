@@ -6,6 +6,8 @@ import (
 
 	"github.com/limanix/client/internal/domain"
 	"github.com/limanix/client/internal/lima"
+	"github.com/limanix/client/internal/nixos"
+	"github.com/limanix/client/internal/terminal"
 )
 
 // Start starts the backend independently of the mutable runtime record.
@@ -74,9 +76,31 @@ func (m *Manager) shell(ctx context.Context, name domain.VMName, command []strin
 		}
 	}
 
-	if forwardAgent {
-		return m.guest.ShellWithAgent(ctx, identity.LimaName(), identity.Username, command)
+	var colors terminal.Colors
+	if len(command) == 0 {
+		colors = m.shellColors(identity)
 	}
 
-	return m.guest.Shell(ctx, identity.LimaName(), identity.Username, command)
+	if forwardAgent {
+		return m.guest.ShellWithAgent(ctx, identity.LimaName(), identity.Username, command, colors)
+	}
+
+	return m.guest.Shell(ctx, identity.LimaName(), identity.Username, command, colors)
+}
+
+// A running VM remains accessible while an update is incomplete or its theme is unreadable.
+func (m *Manager) shellColors(identity domain.Identity) terminal.Colors {
+	instance, err := m.store.Load(identity.Name)
+	if err != nil || instance.Identity != identity || instance.Status != domain.Ready {
+		return terminal.Colors{}
+	}
+	directory, err := m.store.GenerationDir(instance)
+	if err != nil {
+		return terminal.Colors{}
+	}
+	foreground, background, err := nixos.ReadTerminalColors(directory)
+	if err != nil {
+		return terminal.Colors{}
+	}
+	return terminal.Colors{Foreground: foreground, Background: background}
 }

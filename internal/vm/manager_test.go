@@ -27,6 +27,7 @@ import (
 	"github.com/limanix/client/internal/modules"
 	"github.com/limanix/client/internal/nixos"
 	"github.com/limanix/client/internal/state"
+	"github.com/limanix/client/internal/terminal"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -45,6 +46,7 @@ type fakeBackend struct {
 	calls             []backendCall
 	failOn            string
 	shellExit         int
+	shellColors       terminal.Colors
 	onValidate        func()
 	onBuild           func()
 	rejectStoppedStop bool
@@ -266,14 +268,15 @@ func (f *fakeBackend) Stream(_ context.Context, name string, args []string, outp
 	return err
 }
 
-func (f *fakeBackend) Shell(_ context.Context, name string, args []string) (int, error) {
+func (f *fakeBackend) Shell(_ context.Context, name string, args []string, colors terminal.Colors) (int, error) {
 	if err := f.called("shell", name, false, args); err != nil {
 		return 1, err
 	}
+	f.shellColors = colors
 	return f.shellExit, nil
 }
 
-func (f *fakeBackend) ShellWithAgent(_ context.Context, name, user string, args []string) (int, error) {
+func (f *fakeBackend) ShellWithAgent(_ context.Context, name, user string, args []string, _ terminal.Colors) (int, error) {
 	if err := f.called("shell_with_agent", name, false, append([]string{user}, args...)); err != nil {
 		return 1, err
 	}
@@ -1213,6 +1216,30 @@ func TestShellPreservesArgumentsAndChildExitStatus(t *testing.T) {
 	}
 	if _, err := f.manager.Shell(context.Background(), instance.Identity.Name, nil); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Fatalf("entered a stopped VM: %v", err)
+	}
+}
+
+func TestShellUsesTheGenerationThemeOnlyForDirectLogin(t *testing.T) {
+	f := fixture(t)
+	ctx := t.Context()
+	cfg := f.configuration("sandbox")
+	cfg.Theme.Name = "solarized-light"
+	instance, err := f.manager.Create(ctx, f.writeConfig(t, cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, err := f.manager.Shell(ctx, instance.Identity.Name, nil); err != nil || code != 0 {
+		t.Fatalf("unexpected shell result: %d %v", code, err)
+	}
+	want := terminal.Colors{Foreground: "#586e75", Background: "#fdf6e3"}
+	if f.backend.shellColors != want {
+		t.Fatalf("expected generation colors %+v, got %+v", want, f.backend.shellColors)
+	}
+	if code, err := f.manager.Shell(ctx, instance.Identity.Name, []string{"limanix-session", "main"}); err != nil || code != 0 {
+		t.Fatalf("unexpected session result: %d %v", code, err)
+	}
+	if f.backend.shellColors != (terminal.Colors{}) {
+		t.Fatalf("named session got outer terminal colors: %+v", f.backend.shellColors)
 	}
 }
 

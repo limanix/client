@@ -11,6 +11,7 @@ import (
 	"github.com/limanix/client/internal/lima"
 	"github.com/limanix/client/internal/modules"
 	"github.com/limanix/client/internal/state"
+	"github.com/limanix/client/internal/terminal"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -66,8 +67,8 @@ type Guest interface {
 	Status(context.Context, lima.Instance) guest.Status
 	Doctor(context.Context, string) ([]guest.Check, error)
 	NetCheck(context.Context, string, uint16, bool) ([]guest.Check, error)
-	Shell(context.Context, string, domain.Username, []string) (int, error)
-	ShellWithAgent(context.Context, string, domain.Username, []string) (int, error)
+	Shell(context.Context, string, domain.Username, []string, terminal.Colors) (int, error)
+	ShellWithAgent(context.Context, string, domain.Username, []string, terminal.Colors) (int, error)
 }
 
 // Dependencies contains the host services assembled before constructing a Manager.
