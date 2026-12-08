@@ -8,6 +8,7 @@ import (
 	"github.com/limanix/client/internal/lima"
 	"github.com/limanix/client/internal/nixos"
 	"github.com/limanix/client/internal/terminal"
+	"github.com/sirupsen/logrus"
 )
 
 // Start starts the backend independently of the mutable runtime record.
@@ -78,7 +79,10 @@ func (m *Manager) shell(ctx context.Context, name domain.VMName, command []strin
 
 	var colors terminal.Colors
 	if len(command) == 0 {
-		colors = m.shellColors(identity)
+		colors, err = m.shellColors(identity)
+		if err != nil {
+			logrus.Warnf("VM %q: cannot apply terminal theme: %v", name, err)
+		}
 	}
 
 	if forwardAgent {
@@ -88,19 +92,18 @@ func (m *Manager) shell(ctx context.Context, name domain.VMName, command []strin
 	return m.guest.Shell(ctx, identity.LimaName(), identity.Username, command, colors)
 }
 
-// A running VM remains accessible while an update is incomplete or its theme is unreadable.
-func (m *Manager) shellColors(identity domain.Identity) terminal.Colors {
+// The active generation supplies shell colors only when the VM is ready.
+func (m *Manager) shellColors(identity domain.Identity) (terminal.Colors, error) {
 	instance, err := m.store.Load(identity.Name)
-	if err != nil || instance.Identity != identity || instance.Status != domain.Ready {
-		return terminal.Colors{}
+	if err != nil {
+		return terminal.Colors{}, err
+	}
+	if instance.Identity != identity || instance.Status != domain.Ready {
+		return terminal.Colors{}, nil
 	}
 	directory, err := m.store.GenerationDir(instance)
 	if err != nil {
-		return terminal.Colors{}
+		return terminal.Colors{}, err
 	}
-	foreground, background, err := nixos.ReadTerminalColors(directory)
-	if err != nil {
-		return terminal.Colors{}
-	}
-	return terminal.Colors{Foreground: foreground, Background: background}
+	return nixos.ReadTerminalColors(directory)
 }

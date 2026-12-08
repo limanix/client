@@ -73,7 +73,7 @@ func TestRunWithInputReplaysKeysAndPreservesTerminal(t *testing.T) {
 		live <- err
 	}()
 
-	err = runWithInput(ctx, command, input, []byte(ptyTestPending))
+	err = runWithInput(ctx, command, input, []byte(ptyTestPending), nil)
 	after, stateErr := term.GetState(int(input.Fd()))
 	if stateErr != nil || *before != *after {
 		t.Fatalf("outer terminal modes not restored: %v", stateErr)

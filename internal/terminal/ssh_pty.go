@@ -9,19 +9,15 @@ import (
 	"os/signal"
 	"runtime"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
-// runWithInput gives OpenSSH a real tty when a terminal query has already read user input.
-// With nothing to replay, OpenSSH keeps its original descriptors and handles the terminal itself.
-func runWithInput(ctx context.Context, command *exec.Cmd, input *os.File, pending []byte) (failure error) {
-	if len(pending) == 0 {
-		return command.Run()
-	}
-
+// runWithInput gives OpenSSH a real tty while replaying typeahead or waiting for color replies.
+func runWithInput(ctx context.Context, command *exec.Cmd, input *os.File, pending []byte, replies *colorReplies) (failure error) {
 	master, slave, err := pty.Open()
 	if err != nil {
 		return err
@@ -82,7 +78,7 @@ func runWithInput(ctx context.Context, command *exec.Cmd, input *os.File, pendin
 	waited := make(chan error, 1)
 	go func() { waited <- command.Wait() }()
 	relay := sshPTY{inputFD: inputFD, masterFD: masterFD, output: output, outer: outer}
-	return relay.run(ctx, command.Process, *outer == *raw, pending, resized, waited)
+	return relay.run(ctx, command.Process, *outer == *raw, pending, replies, resized, waited)
 }
 
 type sshPTY struct {
@@ -92,7 +88,7 @@ type sshPTY struct {
 	outer    *term.State
 }
 
-func (relay sshPTY) run(ctx context.Context, process *os.Process, ready bool, pending []byte, resized <-chan os.Signal, waited <-chan error) error {
+func (relay sshPTY) run(ctx context.Context, process *os.Process, ready bool, pending []byte, replies *colorReplies, resized <-chan os.Signal, waited <-chan error) error {
 	poll := []unix.PollFd{{Fd: int32(relay.masterFD)}, {Fd: int32(relay.inputFD)}}
 	inputBuffer := make([]byte, 4096)
 	outputBuffer := make([]byte, 16384)
@@ -158,11 +154,14 @@ func (relay sshPTY) run(ctx context.Context, process *os.Process, ready bool, pe
 		if poll[1].Events != 0 && poll[1].Revents != 0 {
 			n, err := unix.Read(relay.inputFD, inputBuffer)
 			if err == nil && n > 0 {
-				pending = inputBuffer[:n]
+				pending = replies.filter(inputBuffer[:n], false, time.Now())
 			} else if !retryPTY(err) {
 				_ = process.Signal(syscall.SIGHUP)
 				return relay.finish(outputBuffer, <-waited)
 			}
+		}
+		if ready && len(pending) == 0 {
+			pending = replies.flushExpired(time.Now())
 		}
 	}
 }

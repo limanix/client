@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"github.com/limanix/client/internal/nixos"
 	"github.com/limanix/client/internal/state"
 	"github.com/limanix/client/internal/terminal"
+	"github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -276,10 +278,11 @@ func (f *fakeBackend) Shell(_ context.Context, name string, args []string, color
 	return f.shellExit, nil
 }
 
-func (f *fakeBackend) ShellWithAgent(_ context.Context, name, user string, args []string, _ terminal.Colors) (int, error) {
+func (f *fakeBackend) ShellWithAgent(_ context.Context, name, user string, args []string, colors terminal.Colors) (int, error) {
 	if err := f.called("shell_with_agent", name, false, append([]string{user}, args...)); err != nil {
 		return 1, err
 	}
+	f.shellColors = colors
 	return f.shellExit, nil
 }
 
@@ -1228,18 +1231,56 @@ func TestShellUsesTheGenerationThemeOnlyForDirectLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, err := f.manager.Shell(ctx, instance.Identity.Name, nil); err != nil || code != 0 {
-		t.Fatalf("unexpected shell result: %d %v", code, err)
+	generation, err := f.store.GenerationDir(instance)
+	if err != nil {
+		t.Fatal(err)
 	}
-	want := terminal.Colors{Foreground: "#586e75", Background: "#fdf6e3"}
-	if f.backend.shellColors != want {
-		t.Fatalf("expected generation colors %+v, got %+v", want, f.backend.shellColors)
+	paletteFile := filepath.Join(generation, "flake", "modules", "lmx", "_shared", "terminal-palettes.toml")
+	if err = os.Remove(paletteFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
 	}
-	if code, err := f.manager.Shell(ctx, instance.Identity.Name, []string{"limanix-session", "main"}); err != nil || code != 0 {
-		t.Fatalf("unexpected session result: %d %v", code, err)
+	check := func(shell func(context.Context, domain.VMName, []string) (int, error), command []string, want terminal.Colors) {
+		t.Helper()
+		if code, err := shell(ctx, instance.Identity.Name, command); err != nil || code != 0 {
+			t.Fatalf("unexpected shell result: %d %v", code, err)
+		}
+		if f.backend.shellColors != want {
+			t.Fatalf("expected generation colors %+v, got %+v", want, f.backend.shellColors)
+		}
 	}
-	if f.backend.shellColors != (terminal.Colors{}) {
-		t.Fatalf("named session got outer terminal colors: %+v", f.backend.shellColors)
+	legacy := terminal.Colors{Foreground: "#586e75", Background: "#fdf6e3"}
+	check(f.manager.Shell, nil, legacy)
+
+	want := legacy
+	want.Palette = [terminal.PaletteSize]string{
+		"#000000", "#010101", "#020202", "#030303",
+		"#040404", "#050505", "#060606", "#070707",
+		"#080808", "#090909", "#0a0a0a", "#0b0b0b",
+		"#0c0c0c", "#0d0d0d", "#0e0e0e", "#0f0f0f",
+	}
+	row, err := json.Marshal(want.Palette)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(paletteFile, fmt.Appendf(nil, "solarized-light = %s\n", row), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(f.manager.Shell, nil, want)
+	check(f.manager.ShellWithAgent, nil, want)
+	check(f.manager.Shell, []string{"limanix-session", "main"}, terminal.Colors{})
+	check(f.manager.ShellWithAgent, []string{"true"}, terminal.Colors{})
+
+	if err = os.WriteFile(paletteFile, []byte("solarized-light = []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var diagnostics bytes.Buffer
+	logger := logrus.StandardLogger()
+	previousOutput := logger.Out
+	logger.SetOutput(&diagnostics)
+	t.Cleanup(func() { logger.SetOutput(previousOutput) })
+	check(f.manager.Shell, nil, terminal.Colors{})
+	if !strings.Contains(diagnostics.String(), "must define 16 indexed colors") {
+		t.Fatalf("missing diagnostic for invalid palette: %s", &diagnostics)
 	}
 }
 

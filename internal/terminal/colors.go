@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -16,25 +17,29 @@ import (
 )
 
 const (
-	colorQuery        = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\"
+	foregroundQuery   = "\x1b]10;?\x1b\\"
+	backgroundQuery   = "\x1b]11;?\x1b\\"
+	colorQuery        = foregroundQuery + backgroundQuery
 	colorQueryTimeout = 150 * time.Millisecond
 	colorQueryLimit   = 4096
 )
 
-var (
-	rgbColor   = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	colorReply = regexp.MustCompile(`\x1b\](10|11);(rgb:[0-9a-fA-F]{1,4}/[0-9a-fA-F]{1,4}/[0-9a-fA-F]{1,4})(?:\x07|\x1b\\)`)
-)
+// PaletteSize is the number of ANSI colors a named theme can set.
+const PaletteSize = 16
 
-// Colors contains the default foreground and background of a named VM theme.
-// The zero value leaves the terminal's colors alone.
+var rgbColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
+// Colors contains the dynamic colors and optional ANSI palette of a named VM theme.
+// A zero Palette leaves the indexed colors alone. A zero Colors leaves all colors alone.
 type Colors struct {
 	Foreground string
 	Background string
+	Palette    [PaletteSize]string
 }
 
 // Run starts command with its configured streams. On a real terminal, a named theme
 // uses the terminal's dynamic colors only when both original colors can be restored.
+// It applies the palette only when all 16 original indexed colors can also be restored.
 func Run(ctx context.Context, command *exec.Cmd, colors Colors) error {
 	input, inputIsFile := command.Stdin.(*os.File)
 	output, outputIsFile := command.Stdout.(*os.File)
@@ -50,7 +55,9 @@ func Run(ctx context.Context, command *exec.Cmd, colors Colors) error {
 	if err != nil {
 		return command.Run()
 	}
-	previous, pending := queryColors(ctx, fd, output)
+	queryPalette := colors.hasPalette(rgbColor)
+	replies, pending := queryColors(ctx, fd, output, queryPalette)
+	replies.lateUntil = time.Now().Add(lateColorReplyWait)
 	if err = term.Restore(fd, saved); err != nil {
 		return err
 	}
@@ -58,7 +65,12 @@ func Run(ctx context.Context, command *exec.Cmd, colors Colors) error {
 		return err
 	}
 
+	previous := replies.colors
 	if previous.complete() {
+		if !queryPalette || !previous.hasPalette(rgbReply) {
+			colors.Palette = [PaletteSize]string{}
+			previous.Palette = [PaletteSize]string{}
+		}
 		defer func() {
 			// A canceled OpenSSH process may not restore its own tty mode.
 			_ = term.Restore(fd, saved)
@@ -68,8 +80,8 @@ func Run(ctx context.Context, command *exec.Cmd, colors Colors) error {
 		writeColors(output, colors)
 	}
 
-	if len(pending) != 0 {
-		return runWithInput(ctx, command, input, pending)
+	if len(pending) != 0 || replies.needsRelay() {
+		return runWithInput(ctx, command, input, pending, &replies)
 	}
 
 	return command.Run()
@@ -88,13 +100,44 @@ func (colors Colors) complete() bool {
 	return colors.Foreground != "" && colors.Background != ""
 }
 
-func writeColors(output *os.File, colors Colors) {
-	_, _ = fmt.Fprintf(output, "\x1b]10;%s\x1b\\\x1b]11;%s\x1b\\", colors.Foreground, colors.Background)
+func (colors Colors) hasPalette(format *regexp.Regexp) bool {
+	for _, color := range colors.Palette {
+		if !format.MatchString(color) {
+			return false
+		}
+	}
+	return true
 }
 
-func queryColors(ctx context.Context, fd int, output *os.File) (colors Colors, pending []byte) {
-	if _, err := output.WriteString(colorQuery); err != nil {
-		return Colors{}, nil
+func writeColors(output *os.File, colors Colors) {
+	sequence := fmt.Sprintf("\x1b]10;%s\x1b\\\x1b]11;%s\x1b\\", colors.Foreground, colors.Background)
+	if colors.Palette != [PaletteSize]string{} {
+		sequence += paletteSequence(colors.Palette)
+	}
+	_, _ = output.WriteString(sequence)
+}
+
+// paletteSequence encodes a complete palette, or queries every index when given the zero value.
+func paletteSequence(palette [PaletteSize]string) string {
+	var sequence strings.Builder
+	for index, color := range palette {
+		if color == "" {
+			color = "?"
+		}
+		_, _ = fmt.Fprintf(&sequence, "\x1b]4;%d;%s\x1b\\", index, color)
+	}
+	return sequence.String()
+}
+
+func queryColors(ctx context.Context, fd int, output *os.File, queryPalette bool) (replies colorReplies, pending []byte) {
+	request := colorQuery
+	if queryPalette {
+		request += paletteSequence([PaletteSize]string{})
+	}
+	written, err := output.WriteString(request)
+	replies.requested = colorReplyMask(strings.Count(request[:written], "\x1b\\"))
+	if err != nil {
+		return replies, nil
 	}
 
 	deadline := time.Now().Add(colorQueryTimeout)
@@ -103,9 +146,9 @@ func queryColors(ctx context.Context, fd int, output *os.File) (colors Colors, p
 	}
 
 	var received [colorQueryLimit]byte
-	length := 0
+	total := 0
 	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	for length < len(received) && ctx.Err() == nil {
+	for total < len(received) && ctx.Err() == nil {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			break
@@ -117,7 +160,7 @@ func queryColors(ctx context.Context, fd int, output *os.File) (colors Colors, p
 		if pollErr != nil || count == 0 || poll[0].Revents&unix.POLLIN == 0 {
 			break
 		}
-		count, readErr := unix.Read(fd, received[length:])
+		count, readErr := unix.Read(fd, received[:len(received)-total])
 		if errors.Is(readErr, unix.EINTR) {
 			continue
 		}
@@ -125,33 +168,12 @@ func queryColors(ctx context.Context, fd int, output *os.File) (colors Colors, p
 			break
 		}
 
-		length += count
-		colors, pending = parseColorReplies(received[:length])
-		if colors.complete() {
+		total += count
+		pending = append(pending, replies.filter(received[:count], true, time.Now())...)
+		if replies.outstanding() == 0 {
+			pending = append(pending, replies.flushPartial()...)
 			break
 		}
 	}
-	return colors, pending
-}
-
-// parseColorReplies removes only matching replies. Other bytes, including keys
-// received between replies, belong to SSH and must remain in order.
-func parseColorReplies(received []byte) (colors Colors, pending []byte) {
-	end := 0
-	for _, match := range colorReply.FindAllSubmatchIndex(received, -1) {
-		pending = append(pending, received[end:match[0]]...)
-		end = match[1]
-		value := string(received[match[4]:match[5]])
-		switch string(received[match[2]:match[3]]) {
-		case "10":
-			if colors.Foreground == "" {
-				colors.Foreground = value
-			}
-		case "11":
-			if colors.Background == "" {
-				colors.Background = value
-			}
-		}
-	}
-	return colors, append(pending, received[end:]...)
+	return replies, pending
 }
