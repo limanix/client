@@ -130,18 +130,26 @@ func TestSSHPTYHelper(t *testing.T) {
 	}
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
-	fmt.Fprintln(os.Stdout, "ready")
+	if _, err := fmt.Fprintln(os.Stdout, "ready"); err != nil {
+		t.Fatal(err)
+	}
 	<-resized
 	size, err := pty.GetsizeFull(os.Stdin)
 	if err != nil || size.Rows != 35 || size.Cols != 100 {
 		t.Fatalf("updated terminal size: %+v (%v)", size, err)
 	}
-	fmt.Fprintln(os.Stdout, "resized")
+	if _, err := fmt.Fprintln(os.Stdout, "resized"); err != nil {
+		t.Fatal(err)
+	}
 	keys := make([]byte, len(ptyTestPending)+len(ptyTestLive))
 	if _, err := io.ReadFull(os.Stdin, keys); err != nil {
 		t.Fatal(err)
 	}
-	fmt.Fprintf(os.Stdout, "input %x\n", keys)
-	fmt.Fprintln(os.Stderr, "diagnostic")
+	if _, err := fmt.Fprintf(os.Stdout, "input %x\n", keys); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintln(os.Stderr, "diagnostic"); err != nil {
+		t.Fatal(err)
+	}
 	os.Exit(17)
 }

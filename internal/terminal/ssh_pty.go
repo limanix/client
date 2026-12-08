@@ -22,8 +22,10 @@ func runWithInput(ctx context.Context, command *exec.Cmd, input *os.File, pendin
 	if err != nil {
 		return err
 	}
-	defer master.Close()
-	defer slave.Close()
+	defer func() {
+		_ = slave.Close()
+		_ = master.Close()
+	}()
 
 	resized := make(chan os.Signal, 1)
 	signal.Notify(resized, syscall.SIGWINCH)
@@ -203,6 +205,8 @@ func (relay sshPTY) finish(buffer []byte, result error) error {
 
 func stopPTY(process *os.Process, waited <-chan error, failure error) error {
 	_ = process.Kill()
-	<-waited
+	if err := <-waited; failure == nil {
+		return err
+	}
 	return failure
 }

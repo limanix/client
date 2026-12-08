@@ -104,8 +104,8 @@ func TestRunRestoresPaletteAfterShell(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer master.Close()
-			defer slave.Close()
+			t.Cleanup(func() { _ = master.Close() })
+			t.Cleanup(func() { _ = slave.Close() })
 
 			colors := Colors{Foreground: "#112233", Background: "#445566"}
 			query, set := colorQuery, setForeground+setBackground
@@ -194,8 +194,8 @@ func TestRunUsesRelayOnlyForInputOrPartialReplies(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer master.Close()
-			defer slave.Close()
+			t.Cleanup(func() { _ = master.Close() })
+			t.Cleanup(func() { _ = slave.Close() })
 
 			colors := Colors{Foreground: "#112233", Background: "#445566"}
 			query := colorQuery
@@ -239,13 +239,17 @@ func TestRunFiltersDelayedColorRepliesFromSSHInput(t *testing.T) {
 		if _, err := term.MakeRaw(int(os.Stdin.Fd())); err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprint(os.Stdout, "ready")
+		if _, err := fmt.Fprint(os.Stdout, "ready"); err != nil {
+			t.Fatal(err)
+		}
 		for _, length := range []int{len(first), len(second), len(last)} {
 			keys := make([]byte, length)
 			if _, err := io.ReadFull(os.Stdin, keys); err != nil {
 				t.Fatal(err)
 			}
-			fmt.Fprintf(os.Stdout, "%x", keys)
+			if _, err := fmt.Fprintf(os.Stdout, "%x", keys); err != nil {
+				t.Fatal(err)
+			}
 		}
 		os.Exit(0)
 	}
@@ -255,8 +259,8 @@ func TestRunFiltersDelayedColorRepliesFromSSHInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer master.Close()
-	defer slave.Close()
+	t.Cleanup(func() { _ = master.Close() })
+	t.Cleanup(func() { _ = slave.Close() })
 	colors := Colors{Foreground: "#112233", Background: "#445566"}
 	for i := range colors.Palette {
 		colors.Palette[i] = "#123456"
